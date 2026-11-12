@@ -2,7 +2,7 @@
 
 Implementation plan derived from `specs/003-contrato-y-errores/spec.md` and `specs/003-contrato-y-errores/api-contract.md`. Every item below traces to a requirement (RF-x) or acceptance criterion (AC-x) of the spec. "Discarded alternatives" records options considered and rejected.
 
-This spec spans **two repositories/packages deployed separately** (`backend/`, `frontend/`). The plan is anchored to the **base branch (`main`, deployed behavior)** verified with `git show main:<path>`. The working branch is **restarted from base** for this work; the plan does not depend on any partial changes present in the working tree.
+This spec lives in a **single repository (monorepo)** containing `/backend`, `/frontend`, and `/specs`; it spans **two deployable units** (`backend/`, `frontend/`) deployed separately. The plan is anchored to the **base branch (`main`, deployed behavior)** verified with `git show main:<path>`. The working branch is **restarted from base** for this work; the plan does not depend on any partial changes present in the working tree.
 
 ## 1. Approach summary
 
@@ -12,17 +12,22 @@ Normalize error signaling at the source (service throws / middleware maps) and m
 
 Three independent, ordered deliveries, all **inside spec 003**. **C is executed right after B is verified; the spec closes when C is done.**
 
+**PRs and branches (one monorepo).** Each delivery is its **own PR** and never combined with another delivery in the same merge. A PR touches **only its own folder** (`frontend/` or `backend/`) **plus its documents** (`specs/`). Branches: **A = `sdd-003-a-frontend`**, **B = `sdd-003-b-backend`**, **C = `sdd-003-c-frontend-cleanup`**.
+
+**Commit convention inside each delivery (separate commits, in this order):** documents (`specs/`), red tests, implementation, lockfile.
+
 ### Deploy control and rollback
 
-- **Merge/order control (A → verify → B → verify → C):** merge and deploy A, run the A verification (matrix case 2 + quick prod smoke), then merge and deploy B, run B verification (case 3), then merge and deploy C, run C verification (case 4). **Never deploy B before A is live; never deploy C before B is verified.**
-- **Rollback:** reverting B leaves the **tolerant frontend (A)** working against the old backend contract (case 2 holds) because A accepts both `200 { error }` and `4xx/5xx`. Reverting C restores tolerance.
-- **Deployment mechanics (repo-verified vs unverified):** no `.github/workflows`, no `vercel.json`, and no backend hosting config (`railway.json`/`render.yaml`/`fly.toml`/`Dockerfile`) exist in the repo — CI, deploy branches, preview/staging environments, and hosting platform are **unverified**. Verifiable from repo: backend build/start (`backend/package.json`: `npm run build` = `prisma generate && tsc -p tsconfig.build.json`; `npm start` = `prisma migrate deploy && prisma db seed && node dist/src/server.js`), CORS allows `https://findfootballplayer.vercel.app` (`backend/src/server.ts:11`, Vercel origin suggested, hosting **unverified**), env vars `DATABASE_URL`/`PORT` (backend) and `NEXT_PUBLIC_API_URL` (frontend). **Where `NEXT_PUBLIC_API_URL` is configured per environment is unverified** (no env config files in repo; concrete values not provided). Any deploy detail not visible in the repo remains **unverified**.
+- **Merge/order control (A → verify → B → verify → C):** merge and deploy A, run the A verification (matrix case 2 + quick prod smoke), then merge and deploy B, run B verification (case 3), then merge and deploy C, run C verification (case 3 maintained). Because this is a **monorepo**, each merge to the main branch can redeploy **both** apps; the A → B → C order is controlled by the moment of each merge and by which folder the PR touches. **Never deploy B before A is live; never deploy C before B is verified.**
+- **Rollback:** use **`git revert` per PR**. Reverting B leaves the **tolerant frontend (A)** working against the old backend contract (case 2 holds) because A accepts both `200 { error }` and `4xx/5xx`. Reverting C restores tolerance. **From C onward, reverting B requires reverting C first.**
+- **Deployment mechanics (repository-verified vs unverified):** no `.github/workflows`, no `vercel.json`, and no backend hosting config (`railway.json`/`render.yaml`/`fly.toml`/`Dockerfile`) exist in the repository — CI, deploy branches, preview/staging environments, and hosting platform are **unverified**. Verifiable from the repository: backend build/start (`backend/package.json`: `npm run build` = `prisma generate && tsc -p tsconfig.build.json`; `npm start` = `prisma migrate deploy && prisma db seed && node dist/src/server.js`), CORS allows `https://findfootballplayer.vercel.app` (`backend/src/server.ts:11`, Vercel origin suggested, hosting **unverified**), env vars `DATABASE_URL`/`PORT` (backend) and `NEXT_PUBLIC_API_URL` (frontend). **Where `NEXT_PUBLIC_API_URL` is configured per environment is unverified** (no env config files in repository; concrete values not provided). Any deploy detail not visible in the repository remains **unverified**.
+- **Monorepo deployment configuration (manual, unverified):** on each platform verify the **Root Directory** and the **ignored build step / watch paths** option, so a frontend-only or backend-only PR does not unintentionally rebuild/redeploy the other app. Marked **unverified** until checked.
 
 ### Local pre-merge verification (`git worktree`)
 
 Before merging each delivery, verify the 4-combination matrix locally:
 
-- Use `git worktree` to run the **base backend** and the **new backend** side by side on **different ports**, using the **same development database** (subject to the spec-002 host/`DATABASE_URL` guards and test-data cleanup). Point frontends at each backend via `NEXT_PUBLIC_API_URL`.
+- Use `git worktree` **from the same monorepo**: one worktree of `main` and one worktree of the delivery branch being verified, each exposing the relevant `backend/` or `frontend/` folder (add the matching pair for the full 4-combination matrix). Run frontends/backends side by side on **different ports**, using the **same development database** (subject to the spec-002 host/`DATABASE_URL` guards and test-data cleanup). Point frontends at each backend via `NEXT_PUBLIC_API_URL`.
 - **Next.js note:** `NEXT_PUBLIC_*` variables are **inlined at build time**. In `next dev`, restart the dev server when changing `NEXT_PUBLIC_API_URL`; for a production-like check use separate builds/starts per target (or distinct env files) as appropriate.
 - Complement with `curl` spot checks for exact status/body.
 
@@ -41,11 +46,11 @@ Manual `curl` (AC-18, phase 2+): `GET <BASE>/api/game/999999999` → 404 `{"erro
 
 ### Delivery table
 
-| Delivery | Repo / branch | What it includes | How verified | Must work with |
+| Delivery | PR / branch (folder touched) | What it includes | How verified | Must work with |
 |---|---|---|---|---|
-| **A — Tolerant frontend** | `frontend/` (deploy independently) | RF-8–RF-12, RF-10 transition tolerance; exact-string discrimination for `"Game not found"` / `"Player not found"`; UI message table from the spec; no append of error bodies; search/start/guess error handling; no auto-resend/retry. No backend contract change required. Includes **T-A0** (test config, see §8). | Automated: Vitest + React Testing Library (mocked `fetch`), minimal (AC-10–AC-17). Build: `npm run build`, `npm run lint` in `frontend/`. AC-18: manual local `git worktree` + quick prod smoke. | **Old backend** (legacy `200 { error }`) and later **new backend**. |
-| **B — Backend contract** | `backend/` (deploy independently, **after A is live**) | RF-1–RF-7, AC-1–AC-9, T-09 delta: 404s for game/player not found, 500 generic for null secret (+ log detail), `GET /:id` service throws→middleware 404, Zod/finished unchanged, middleware registered before `app.listen` and after routes + real-error test, players routes migrated to `asyncHandler`+middleware with preserved shapes (`/search` internal failure → generic 500). | `npx jest --forceExit` (and e2e config as applicable), `npm run build`, `npm run lint`, `npm run format` in `backend/`; reuses spec-002 safeguards (Jest host guard, test-data cleanup). `curl` + local matrix case 3 + quick prod smoke. | **Tolerant frontend (A)**. |
-| **C — Frontend cleanup** | `frontend/` (deploy independently, **right after B is verified**) | Remove legacy `HTTP 200 + { error }` handling/tolerance paths introduced in A (RF-10 removal). Keep exact-string discrimination and all UX/messages/actions. | Same frontend verification as A + AC-18 (case 3 maintained / cleanup verified) + quick prod smoke. B must be verified before C. **Spec 003 closes when C is done.** | **New backend (B) only**. |
+| **A — Tolerant frontend** | PR A: `sdd-003-a-frontend` → `frontend/` + `specs/` only | RF-8–RF-12, RF-10 transition tolerance; exact-string discrimination for `"Game not found"` / `"Player not found"`; UI message table from the spec; no append of error bodies; search/start/guess error handling; no auto-resend/retry. No backend contract change required. Includes **T-A0** (test config, see §8). | Automated: Vitest + React Testing Library (mocked `fetch`), minimal (AC-10–AC-17). Build: `npm run build`, `npm run lint` in `frontend/`. AC-18: manual local `git worktree` + quick prod smoke. | **Old backend** (legacy `200 { error }`) and later **new backend**. |
+| **B — Backend contract** | PR B: `sdd-003-b-backend` → `backend/` + `specs/` only (after A is live) | RF-1–RF-7, AC-1–AC-9, T-09 delta: 404s for game/player not found, 500 generic for null secret (+ log detail), `GET /:id` service throws→middleware 404, Zod/finished unchanged, middleware registered before `app.listen` and after routes + real-error test, players routes migrated to `asyncHandler`+middleware with preserved shapes (`/search` internal failure → generic 500). | `npx jest --forceExit` (and e2e config as applicable), `npm run build`, `npm run lint`, `npm run format` in `backend/`; reuses spec-002 safeguards (Jest host guard, test-data cleanup). `curl` + local matrix case 3 + quick prod smoke. | **Tolerant frontend (A)**. |
+| **C — Frontend cleanup** | PR C: `sdd-003-c-frontend-cleanup` → `frontend/` + `specs/` only (right after B is verified) | Remove legacy `HTTP 200 + { error }` handling/tolerance paths introduced in A (RF-10 removal). Keep exact-string discrimination and all UX/messages/actions. | Same frontend verification as A + AC-18 (case 3 maintained / cleanup verified) + quick prod smoke. B must be verified before C. **Spec 003 closes when C is done.** | **New backend (B) only**. |
 
 ## 3. Frontend changes (delivery A)
 
@@ -53,14 +58,14 @@ Traces to RF-8–RF-12, AC-10–AC-17.
 
 **`frontend/app/game/page.tsx`** (base `:1-81`): `start` effect (`:12-18`, no error handling, sets `gameId` from `data.id`), `handleGuess` (`:20-37`, appends body unconditionally, blank page on any `g.error` at `:34-37`), derived UI state/messages (`:38-79`).
 - Add explicit error handling for `POST /api/game/start` and `POST /api/game/{id}/guess` (RF-8, RF-9, RF-12): check `res.ok` and/or parse body; wrap in `try/catch` to catch network failures (no JSON body). **Never** append an error body to `guesses`; **never** render a blank page on `{ error }`.
-- Discriminate guess errors by **exact** backend `error` string where specified (RF-9, AC-10–AC-12, AC-15): `error === "Game not found"` → message `Esta partida ya no existe` + action to start a new game; `error === "Player not found"` → `Jugador no encontrado`, input enabled, selected player kept; 404 with any other string → `Algo salió mal. Inténtalo de nuevo.`, never "partida no existe". 500/network → `Algo salió mal. Inténtalo de nuevo.`, re-enable input, keep selected player, **no auto-resend**, preserve guesses already shown. 400 → `Solicitud no válida.`.
-- Start failure (4xx/5xx/network, RF-12, AC-17): show `Algo salió mal. Inténtalo de nuevo.` and a `Retry` control that calls start again; **no auto-retry**.
+- Discriminate guess errors by **exact** backend `error` string where specified (RF-9, AC-10–AC-12, AC-15): `error === "Game not found"` → message `This game no longer exists.` and reuse the existing persistent `New Game` button (enabled; clicking starts a new game) with no second start-new-game control; `error === "Player not found"` → `We couldn't find that player.`, input enabled, selected player kept; 404 with any other string → `Something went wrong. Please try again.`, never the game-not-found message. 500/network → `Something went wrong. Please try again.`, re-enable input, keep selected player, **no auto-resend**, preserve guesses already shown. 400 → `Invalid request.`.
+- Start failure (4xx/5xx/network, RF-12, AC-17): show `Something went wrong. Please try again.` and a `Retry` control that calls start again; **no auto-retry**.
 - **Transition tolerance (RF-10):** treat legacy `HTTP 200 + { error }` as an error using the same exact-string/intent rules; only a successful non-error body is a guess. Preserve the selected player for guess errors that keep input enabled (requires component state/prop coordination with `PlayerInput`; implementation detail in tasks).
-- UI texts/actions must match the spec UI message table; labels `Find the Player`, `New Game`, `Start Game`, `Correct!`, `You Lost!`, `Attempts` remain unchanged. Frontend must **never render backend error text** (RF-9, resolved rule).
-- **UI language (verified):** current interface static labels are **English** (`frontend/app/game/page.tsx:40,58-66,69,77-78`, `frontend/app/page.tsx:11-47`). Error messages fixed/confirmed for this spec are **Spanish** (including search failure `Algo salió mal. Inténtalo de nuevo.`). **Note (no change here):** the spec UI table still contains a "Copy note" caveat for the search-failure row; the user has confirmed the copy in the plan, but this plan does not modify the spec/contract — flag for spec cleanup if desired.
+- UI texts/actions must match the spec UI message table; labels `Find the Player`, `New Game`, `Start Game`, `Correct!`, `You Lost!`, `Attempts` remain unchanged. Frontend must **never render backend error text** (RF-9, resolved rule). The UI 404 messages (`This game no longer exists.`, `We couldn't find that player.`) differ from the backend strings `"Game not found"` / `"Player not found"`, so tests can assert those backend strings are absent from the screen.
+- **UI language (verified):** the interface is **English** (`frontend/app/game/page.tsx:40,58-66,69,77-78`, `frontend/app/page.tsx:11-47` on base). The error messages fixed/confirmed for this spec are also **English** (search failure copy is `Something went wrong. Please try again.`).
 
 **`frontend/app/components/PlayerInput.tsx`** (base `:1-104`): live search path is `debouncedSearch` + `handleChange` (`:14-35`, `fetch` at `:26`). `handleSearch` is defined at `:68-81` (also `fetch` at `:77`) and is **not referenced** elsewhere in `frontend/` (verified by grep). **OD-1 applies only to the live search path.** `handleSearch` is dead code → **suggestion out of scope** (spec 004 / cleanup); do not expand scope.
-- RF-11, AC-16 (live path): on network failure or 5xx from `GET /api/players/search`, show a non-blocking message **under the input** with the **confirmed** text `Algo salió mal. Inténtalo de nuevo.`; clear it on the next **successful** search response. `[]` (no results) is **not** an error and must not show the error. No auto-retry.
+- RF-11, AC-16 (live path): on network failure or 5xx from `GET /api/players/search`, show a non-blocking message **under the input** with the **confirmed** text `Something went wrong. Please try again.`; clear it on the next **successful** search response. `[]` (no results) is **not** an error and must not show the error. No auto-retry.
 
 **Message location:** define the fixed UI strings in a small frontend-local constant/module or colocated constants consistent with the app style, so game page and `PlayerInput` share the same copy (structure is an implementation choice; strings are fixed/confirmed per the spec). No backend error text displayed.
 
@@ -108,7 +113,7 @@ Authoritative per-endpoint contract: `specs/003-contrato-y-errores/api-contract.
 
 ## 7. Existing tests impact
 
-| Existing test / area (repo: backend unless noted) | Current behavior asserted (base `main`) | Change needed | Delivery |
+| Existing test / area (folder: backend unless noted) | Current behavior asserted (base `main`) | Change needed | Delivery |
 |---|---|---|---|
 | `backend/src/test/game-state-integrity.test.ts` — `T-09 — nonexistent playerId does not consume an attempt` (base ~266-298) | `res.status === 200`; verifies no mutation of `attempts`/`Guess`/`isFinished`/`isWin`/`score`; no error-body assertion. | Expect HTTP **404** and body exactly `{ "error": "Player not found" }`; **keep** all no-mutation assertions. | B |
 | `backend/src/test/game-state-integrity.test.ts`, `game.service.test.ts`, `game.test.ts` — other cases | No assertions on GET not-found, POST game-not-found, null secret, Zod `details`, exact 404 strings, `/search` 500 body. | No change to existing assertions; **add** tests for AC-1–AC-9. | B |
@@ -123,12 +128,12 @@ Traces to AC-1–AC-18, RF-1–RF-12. Reuses spec-002 safeguards (Jest host/`DAT
 
 ### Backend (Jest + supertest, exported `app`, seeded DB)
 
-| AC / RF | Test (type, file, repo) | Notes |
+| AC / RF | Test (type, file, folder) | Notes |
 |---|---|---|
 | AC-1 (RF-1) | Integration, `backend/src/test/` (e.g. `api-contract-errors.test.ts` or `game-state-integrity.test.ts`), backend | `GET /api/game/999999999` → 404 body exactly `{"error":"Game not found"}`. |
 | AC-2 (RF-2) | Integration, backend | `POST /api/game/999999999/guess` valid body → 404 exact; assert no `Guess` created for that session id. |
 | AC-3 (RF-3) | Integration, backend (update T-09) | Unknown `playerId` (e.g. `999999999`) → 404 exact; keep no-mutation assertions. |
-| AC-4 (RF-4) | **Unit (mock)**, backend (e.g. `backend/src/test/game.service.test.ts` or new unit file) | Prisma schema makes integration impossible (`GameSession.secretPlayerId` is non-nullable `Int` with FK, `schema.prisma:33-41`; cannot insert null/missing secret and cannot delete referenced `Player`). **Mock Prisma** to simulate a session whose resolved secret is `null`; **spy on the logger the repo uses**; assert the response path yields HTTP 500 with body exactly `{ "error": "Internal Server Error" }`, the diagnostic detail is logged, and the body exposes no detail. **Implementation note:** identify the real logger export by grepping `console.`/`logger` in `backend/src` at implementation time (currently `backend/src/lib/logger.ts` exports pino `logger`; `backend/src/middleware/error.middleware.ts` imports it and also calls `console.log`). |
+| AC-4 (RF-4) | **Unit (mock)**, backend (e.g. `backend/src/test/game.service.test.ts` or new unit file) | Prisma schema makes integration impossible (`GameSession.secretPlayerId` is non-nullable `Int` with FK, `schema.prisma:33-41`; cannot insert null/missing secret and cannot delete referenced `Player`). **Mock Prisma** to simulate a session whose resolved secret is `null`; **spy on the logger the backend uses**; assert the response path yields HTTP 500 with body exactly `{ "error": "Internal Server Error" }`, the diagnostic detail is logged, and the body exposes no detail. **Implementation note:** identify the real logger export by grepping `console.`/`logger` in `backend/src` at implementation time (currently `backend/src/lib/logger.ts` exports pino `logger`; `backend/src/middleware/error.middleware.ts` imports it and also calls `console.log`). |
 | AC-5 (RF-5) | Integration, backend | Invalid bodies (`playerId` -1, `"x"`, `{}`) → 400 with `error:"Validation error"` and `details`. |
 | AC-6 (RF-5) | Integration, backend | Reuse/confirm finished-session → 400 exact `Game already finished`. |
 | AC-7 (RF-5) | Integration, backend | Precedence: invalid→400; unknown game→404 game; known finished→400 finished; unknown player on in-progress known game→404 player. Structure tests so order is explicit. |
@@ -137,38 +142,43 @@ Traces to AC-1–AC-18, RF-1–RF-12. Reuses spec-002 safeguards (Jest host/`DAT
 
 ### Frontend (Vitest + React Testing Library, minimal, mocked `fetch`)
 
-| AC / RF | Test / task (repo: frontend) | Notes |
+| AC / RF | Test / task (folder: frontend) | Notes |
 |---|---|---|
 | **T-A0** (RF-8/infra) | Config task + **1 smoke test**, `frontend/` | Set up Vitest + React Testing Library with `fetch` mocked (no Playwright). Single smoke test proves the harness works. |
-| AC-10–AC-15 (RF-8–RF-10) | Component/integration tests, `frontend/` | Verify exact UI messages/actions from spec table, exact-string discrimination, no blank page, no appended error, no auto-resend, selected player/guesses preserved as specified, legacy 200 tolerance. Search-failure copy is **confirmed** as `Algo salió mal. Inténtalo de nuevo.`. |
-| AC-16 (RF-11) | Component/integration test, `frontend/` (`PlayerInput`, live path) | Network/5xx on the **live** search path → non-blocking `Algo salió mal. Inténtalo de nuevo.` under input, cleared on next successful search; `[]` not an error; no auto-retry. |
-| AC-17 (RF-12) | Component/integration test, `frontend/` | Start failure → generic + `Retry` calls start again; no auto-retry. |
+| AC-10–AC-15 (RF-8–RF-10) | Component/integration tests, `frontend/` | Verify exact UI messages/actions from spec table, exact-string discrimination, no blank page, no appended error, no auto-resend, selected player/guesses preserved as specified, legacy 200 tolerance. AC-10 uses the existing persistent `New Game` button (no second control) and asserts clicking it calls start. Search-failure copy is **confirmed** as `Something went wrong. Please try again.`. Tests assert backend strings `"Game not found"` / `"Player not found"` do not appear on screen. |
+| AC-16 (RF-11) | Component/integration test, `frontend/` (`PlayerInput`, live path) | Network/5xx on the **live** search path → non-blocking `Something went wrong. Please try again.` under input, cleared on next successful search; `[]` not an error; no auto-retry. |
+| AC-17 (RF-12) | Component/integration test, `frontend/` | Start failure → `Something went wrong. Please try again.` + `Retry` calls start again; no auto-retry. |
 
 ### Deployment / compatibility (manual)
 
 | AC | Verification | Delivery |
 |---|---|---|
-| AC-18 (all RFs) | **Manual**: local pre-merge `git worktree` matrix (base/new backend on different ports, same dev DB with spec-002 safeguards, frontends pointing via `NEXT_PUBLIC_API_URL`; restart `next dev` on env change or use separate builds) + `curl`; then **quick production smoke after each delivery**. Cases 1–3 expected pass; case 4 documents inverted-order regression (B before A). Real staging/prod env mechanics and per-env `NEXT_PUBLIC_API_URL` config remain **unverified**. | A (case 2), B (case 3), C (case 3 maintained). |
+| AC-18 (all RFs) | **Manual**: local pre-merge `git worktree` matrix **from the same monorepo** (one worktree of `main` and one of the delivery branch, each exposing the relevant `backend/` or `frontend/` folder; base/new backend on different ports, same dev DB with spec-002 safeguards, frontends pointing via `NEXT_PUBLIC_API_URL`; restart `next dev` on env change or use separate builds) + `curl`; then **quick production smoke after each delivery**. Cases 1–3 expected pass; case 4 documents inverted-order regression (B before A). Real staging/prod env mechanics, **Root Directory** and **ignored build step / watch paths** settings, and per-env `NEXT_PUBLIC_API_URL` config remain **unverified**. | A (case 2), B (case 3), C (case 3 maintained). |
 
 ## 9. Risks and recommended execution order
 
 **Risks**
-- **Deploy order inversion (critical):** shipping B before A breaks the old frontend (blank page / no `res.ok` handling) for not-found/player-not-found cases (matrix case 4). Shipping C before B is verified is unsupported and regresses on rollback. **Control via merge order A → verify → B → verify → C.** Reverting B leaves tolerant A functional.
+- **Deploy order inversion (critical):** shipping B before A breaks the old frontend (blank page / no `res.ok` handling) for not-found/player-not-found cases (matrix case 4). Shipping C before B is verified is unsupported and regresses on rollback. **Control via merge order A → verify → B → verify → C**, by the moment of each merge and the folder each PR touches. **Rollback with `git revert` per PR; from C onward, reverting B requires reverting C first.** Reverting B (while C is not deployed) leaves tolerant A functional.
+- **Monorepo redeploy coupling:** each merge to the main branch may redeploy **both** apps. Verify the platform **Root Directory** and **ignored build step / watch paths** settings (manual, **unverified**) so a PR only redeploys the folder it touches.
 - **Players refactor shape drift:** `/` and `/random` must keep exact 500 messages (`"Error fetching players"`, `"Error selecting player"`). `/search` becomes/remains generic 500 (`"Internal Server Error"`) — correct for Express 5 async forwarding and RF-7/OD-5. A naive centralization would genericize `/` and `/random`; characterization tests (AC-9) detect this.
 - **Express 5 async behavior (verified):** `express@^5.2.1` auto-forwards rejected promises from async handlers to error middleware, so base `/search` failures do **not** hang and reach `errorHandler` (500 generic). Characterization tests must reflect this real behavior.
 - **Null-secret not integration-testable:** Prisma FK/non-nullable `secretPlayerId` prevents creating the row state; rely on unit/mock (AC-4) with Prisma mocked and a logger spy (identify real logger export at implementation: grep `console.`/`logger` in `backend/src`) — do not weaken the schema or add test-only DB hacks.
 - **Exact-string contract:** frontend and backend tests depend on `"Game not found"` / `"Player not found"` being exact; any message drift breaks discrimination (RF-9/OD-4).
 - **Shared dev DB (backend tests / local matrix):** reuse spec-002 host guard and cleanup; avoid corrupting a deployed DB.
 - **`NEXT_PUBLIC_API_URL` inlining (Next.js):** baked at build; `next dev` requires restart on change — account for this in local `git worktree` matrix runs.
-- **Deployment config unverified:** CI, hosting, branches, preview/staging, and per-env `NEXT_PUBLIC_API_URL` configuration are not present in repo (**unverified**). Use local `git worktree` + `curl` + quick prod smoke; coordinate real rollout per merge-order control above.
+- **Deployment config unverified:** CI, hosting, branches, preview/staging, **Root Directory**, **ignored build step / watch paths**, and per-env `NEXT_PUBLIC_API_URL` configuration are not present in the repository (**unverified**). Use local `git worktree` + `curl` + quick prod smoke; coordinate real rollout per merge-order control above.
+- **A-01 lockfile diff:** the large lockfile diff produced when adding the frontend test dependency is resolved in its **own commit** (separate from implementation), verifiable with `npm ci`, with **no production dependency version changes**.
 
 **Recommended execution order**
+
+Within each delivery, commit in order: documents (`specs/`), red tests, implementation, lockfile.
+
 1. **(B-prep)** Add backend characterization tests for players routes (RF-7/AC-9) on base-aligned behavior; ensure green (Express 5 async → `/search` 500 generic; `/` and `/random` exact messages).
 2. **(B)** Implement RF-1–RF-6: service throws, controller propagation, middleware mappings/order + AC-8 (Prisma-spy + real route), null-secret 500+log (AC-4 unit/mock + logger spy; identify logger export via grep at impl); update T-09 and add AC-1–AC-7 tests. Run `npx jest --forceExit`, build/lint/format.
 3. **(B)** Refactor `players.ts` to `asyncHandler`+middleware preserving `/` and `/random` messages and `/search` generic 500 (RF-7); characterization tests stay green.
-4. **(T-A0, A)** Set up Vitest + React Testing Library (mocked `fetch`) + 1 smoke test. Implement tolerant frontend (RF-8–RF-12, RF-10) in `game/page.tsx` + `PlayerInput.tsx` (live path only; `handleSearch` dead → suggestion out of scope) with confirmed search-failure copy; run Vitest/build/lint; merge+deploy A. Local matrix case 2 + quick prod smoke.
-5. **(B deploy)** Merge+deploy backend B; local matrix case 3 + `curl` + quick prod smoke. (Rollback of B → A remains tolerant.)
-6. **(C)** Right after B is verified, merge+deploy C to remove RF-10 legacy tolerance; quick prod smoke (case 3 maintained). **Spec 003 closes when C is done.**
+4. **(T-A0, A)** Set up Vitest + React Testing Library (mocked `fetch`) + 1 smoke test. Implement tolerant frontend (RF-8–RF-12, RF-10) in `game/page.tsx` + `PlayerInput.tsx` (live path only; `handleSearch` dead → suggestion out of scope) with confirmed search-failure copy; run Vitest/build/lint; open and merge PR A (`sdd-003-a-frontend`, `frontend/` + docs) and deploy A. Local matrix case 2 + quick prod smoke.
+5. **(B deploy)** Open and merge PR B (`sdd-003-b-backend`, `backend/` + docs); deploy backend B; local matrix case 3 + `curl` + quick prod smoke. (Rollback of B via `git revert` → A remains tolerant while C is not deployed.)
+6. **(C)** Right after B is verified, open and merge PR C (`sdd-003-c-frontend-cleanup`, `frontend/` + docs) and deploy it to remove RF-10 legacy tolerance; quick prod smoke (case 3 maintained). **Spec 003 closes when C is done.**
 
 ## 10. Discarded alternatives
 
@@ -190,7 +200,7 @@ No open doubts.
 
 ## Reported discrepancies (not applied; no contradiction to spec)
 
-- **Search-failure copy in spec:** spec UI table row for search failure still includes a "Copy note" caveat, but the user confirmed the text as `Algo salió mal. Inténtalo de nuevo.` (reflected in this plan). The plan does **not** modify `spec.md`/contract; consider a minor spec-text cleanup separately.
+- **Search-failure copy:** confirmed as `Something went wrong. Please try again.` and reflected in `spec.md`/plan/tasks (the provisional "Copy note" was removed).
 - **Express 5.2.1 + `/search` base behavior:** async rejection is auto-forwarded to `errorHandler` → 500 `{ "error": "Internal Server Error" }` (not hung). Matches RF-7/OD-5 and the characterization target.
 - **`/` and `/random` messages:** today exact (`Error fetching players` / `Error selecting player`); preserved by spec/RF-7 and enforced by characterization tests.
 - **Logger (AC-4):** real exports/usage exist (`backend/src/lib/logger.ts` exports pino `logger`; middleware also uses `console.log`) — identify the exact spy target at implementation via grep of `console.`/`logger` in `backend/src`.

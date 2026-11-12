@@ -3,9 +3,24 @@
 import { useState, useMemo, useEffect, useRef } from "react";
 import debounce from "lodash.debounce";
 
-export default function PlayerInput( {onGuess, disabled}: any){
+const MSG_SEARCH_ERROR = "Something went wrong. Please try again.";
+
+type PlayerOption = {
+    id: number;
+    name: string;
+    position?: string;
+    team?: { name?: string };
+};
+
+type PlayerInputProps = {
+    onGuess: (playerId: number) => void | Promise<void>;
+    disabled?: boolean;
+};
+
+export default function PlayerInput( {onGuess, disabled}: PlayerInputProps){
     const[query, setQuery] = useState("");
-    const [results, setResults] = useState<any[]>([])
+    const [results, setResults] = useState<PlayerOption[]>([])
+    const [searchError, setSearchError] = useState<string | null>(null)
     const[selectedIndex, setSelectedIndex] = useState(-1)
     const itemRefs = useRef<(HTMLDivElement | null)[]>([])
 
@@ -20,14 +35,33 @@ export default function PlayerInput( {onGuess, disabled}: any){
     const debouncedSearch = useMemo( () => debounce(async (value:string) =>{
         if (value.length < 2){
             setResults([])
+            setSearchError(null)
             return
         }
 
-        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/players/search?q=${value}`);
-        const data = await res.json();
-
-        setResults(data)
-        setSelectedIndex(-1)
+        try {
+            const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/players/search?q=${value}`);
+            if (!res.ok) {
+                setSearchError(MSG_SEARCH_ERROR)
+                setResults([])
+                setSelectedIndex(-1)
+                return
+            }
+            const data = (await res.json()) as unknown;
+            if (!Array.isArray(data)) {
+                setSearchError(MSG_SEARCH_ERROR)
+                setResults([])
+                setSelectedIndex(-1)
+                return
+            }
+            setResults(data as PlayerOption[])
+            setSelectedIndex(-1)
+            setSearchError(null)
+        } catch {
+            setSearchError(MSG_SEARCH_ERROR)
+            setResults([])
+            setSelectedIndex(-1)
+        }
     },300),
     [])
 
@@ -59,7 +93,7 @@ export default function PlayerInput( {onGuess, disabled}: any){
         }
     }
 
-    const handleClick = (player: any) =>{
+    const handleClick = (player: PlayerOption) =>{
         onGuess(player.id)
         setQuery("")
         setResults([])
@@ -91,12 +125,13 @@ export default function PlayerInput( {onGuess, disabled}: any){
                     className={`p-3 cursor-pointer flex justify-between ${index === selectedIndex ? "bg-blue-500 text-white" : "hover:bg-gray-100"}`}
                     onClick={() => handleClick(player)}
                     >
-                    <span>{player.name}</span> - <span className="text-sm opacity-70">{player.position} - {player.team.name}</span>
+                    <span>{player.name}</span> - <span className="text-sm opacity-70">{player.position} - {player.team?.name}</span>
                     </div>
                 ))}
 
                 </div>
             )}
+        {searchError ? <p className="text-sm text-red-600 mt-1">{searchError}</p> : null}
             </div>
     )
 }
